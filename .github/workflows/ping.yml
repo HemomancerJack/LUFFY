@@ -1,168 +1,86 @@
-name: Update README TODO list
+name: Diagnose TODO counts
 
 on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  update-todo:
+  diagnose:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout dev
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           ref: dev
           fetch-depth: 0
 
-      - name: Update TODO section
+      - name: Diagnose
         run: |
           python3 - <<'PY'
+          import os
           import re
-          import subprocess
 
-          def run(cmd):
-              return subprocess.check_output(cmd, text=True)
-
-          run(['git', 'fetch', 'origin',
-               'main:refs/remotes/origin/main',
-               'dev:refs/remotes/origin/dev'])
-
-          changed = [p for p in run([
-              'git', 'diff', '--name-only',
-              'origin/main...origin/dev', '--', '*.py'
-          ]).splitlines() if p]
-
-          expected_changed = {
-              'luffy/deepscaler/utils.py',
-              'luffy/verl/verl/protocol.py',
-          }
-          if set(changed) != expected_changed:
-              raise SystemExit(f'Unexpected changed Python files: {changed!r}')
-
-          readme_path = 'README.md'
-          with open(readme_path, encoding='utf-8') as f:
-              readme = f.read()
-
+          readme = open('README.md', encoding='utf-8').read()
           title = '### 📝 Complete TODO List'
-          title_pos = readme.index(title)
-          body_start = title_pos + len(title)
+          body_start = readme.index(title) + len(title)
           next_heading = re.search(r'\n## ', readme[body_start:])
-          if next_heading is None:
-              raise SystemExit('Could not find the end of the TODO section')
           section_end = body_start + next_heading.start()
           body = readme[body_start:section_end]
 
-          entry_re = re.compile(
-              r'^- \[ \] \*\*(.+?):(\d+)\*\* - (.*)$', re.M
-          )
-          old_entries = []
-          for match in entry_re.finditer(body):
-              old_entries.append({
-                  'path': match.group(1),
-                  'line': int(match.group(2)),
-                  'text': match.group(3),
-              })
+          entry_re = re.compile(r'^\s*- \[ \] \*\*(.+?):(\d+)\*\* - (.*)$', re.M)
+          entries = entry_re.findall(body)
+          print('README parsed entries:', len(entries))
+          print('README checkbox [x] lines:', len(re.findall(r'^\s*- \[x\]', body, re.M)))
+          print('README lines containing TODO:', body.count('TODO'))
+          print('README list-like lines:', len(re.findall(r'^\s*- \[', body, re.M)))
 
-          unparsed = [
-              line for line in body.splitlines()
-              if line.startswith('- [ ]') and not entry_re.match(line)
-          ]
-          if unparsed:
-              raise SystemExit(f'Unparsed TODO entries: {unparsed!r}')
+          readme_by_file = {}
+          for path, line, text in entries:
+              readme_by_file.setdefault(path, []).append((int(line), text))
 
-          def parse_source(path):
-              entries = []
-              with open(path, encoding='utf-8') as f:
-                  for lineno, line in enumerate(f, start=1):
-                      match = re.match(
-                          r'^[ \t]*#[ \t]*TODO\b[ \t]*:?[ \t]*(.*?)[ \t]*$',
-                          line,
-                      )
-                      if match:
-                          entries.append({
-                              'path': path,
-                              'line': lineno,
-                              'text': match.group(1),
-                          })
-              return entries
+          strict_re = re.compile(r'^[ \t]*#[ \t]*TODO\b[ \t]*:?[ \t]*(.*?)[ \t]*$')
+          broad_re = re.compile(r'TODO')
+          source_by_file = {}
+          broad_by_file = {}
+          for root, dirs, files in os.walk('.'):
+              dirs[:] = [d for d in dirs if d != '.git']
+              for name in files:
+                  if not name.endswith('.py'):
+                      continue
+                  path = os.path.relpath(os.path.join(root, name), '.')
+                  strict = []
+                  broad = 0
+                  with open(path, encoding='utf-8', errors='replace') as f:
+                      for lineno, line in enumerate(f, 1):
+                          if broad_re.search(line):
+                              broad += 1
+                          m = strict_re.match(line)
+                          if m:
+                              strict.append((lineno, m.group(1)))
+                  if strict:
+                      source_by_file[path] = strict
+                  if broad:
+                      broad_by_file[path] = broad
 
-          changed_set = set(changed)
-          old_by_text = {}
-          for entry in old_entries:
-              old_by_text.setdefault((entry['path'], entry['text']), []).append(entry)
+          print('Source strict TODOs:', sum(len(v) for v in source_by_file.values()))
+          print('Source broad TODO lines:', sum(broad_by_file.values()))
+          print('Source files with strict TODOs:', len(source_by_file))
+          print('README files:', len(readme_by_file))
 
-          new_entries = [e for e in old_entries if e['path'] not in changed_set]
-          removed = []
-          added = []
+          print('\nFILES WITH COUNT DIFFERENCES (readme vs strict source):')
+          all_paths = sorted(set(readme_by_file) | set(source_by_file))
+          for path in all_paths:
+              rc = len(readme_by_file.get(path, []))
+              sc = len(source_by_file.get(path, []))
+              if rc != sc:
+                  print(f'{path}: readme={rc} source={sc}')
 
-          for path in changed:
-              source_entries = parse_source(path)
-              used_old_ids = set()
-              for source in source_entries:
-                  candidates = [
-                      old for old in old_by_text.get((path, source['text']), [])
-                      if id(old) not in used_old_ids
-                  ]
-                  if candidates:
-                      old = candidates[0]
-                      used_old_ids.add(id(old))
-                      new_entries.append({
-                          'path': path,
-                          'line': source['line'],
-                          'text': old['text'],
-                      })
-                  else:
-                      new_entries.append(source)
-                      added.append(source)
-
-              for old in old_entries:
-                  if old['path'] == path and id(old) not in used_old_ids:
-                      removed.append(old)
-
-          new_entries.sort(key=lambda e: (e['path'], e['line']))
-
-          if len(old_entries) != 251:
-              raise SystemExit(f'Unexpected baseline TODO count: {len(old_entries)}')
-          if len(new_entries) != 240:
-              raise SystemExit(f'Unexpected updated TODO count: {len(new_entries)}')
-          if len(removed) != 11:
-              raise SystemExit(f'Unexpected removed TODO count: {len(removed)}')
-          if added:
-              raise SystemExit(f'Unexpected new TODO entries: {added!r}')
-
-          lines = [
-              f"- [ ] **{e['path']}:{e['line']}** - {e['text']}"
-              for e in new_entries
-          ]
-          new_body = '\n\n' + '\n'.join(lines) + '\n'
-          new_readme = readme[:body_start] + new_body + readme[section_end:]
-
-          with open(readme_path, 'w', encoding='utf-8', newline='') as f:
-              f.write(new_readme)
-
-          print(f'Old TODO entries: {len(old_entries)}')
-          print(f'New TODO entries: {len(new_entries)}')
-          print(f'Removed TODO entries: {len(removed)}')
-          for entry in removed:
-              print(f"  REMOVE {entry['path']}:{entry['line']} - {entry['text']}")
-          print(f'Added TODO entries: {len(added)}')
+          for path in ['luffy/deepscaler/utils.py', 'luffy/verl/verl/protocol.py']:
+              print(f'\n=== {path} README entries ===')
+              for line, text in readme_by_file.get(path, []):
+                  print(f'{line}: {text}')
+              print(f'=== {path} source entries ===')
+              for line, text in source_by_file.get(path, []):
+                  print(f'{line}: {text}')
           PY
-
-      - name: Commit and push README
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add README.md
-          if git diff --cached --quiet; then
-            echo "README already up to date"
-          else
-            git commit -m "docs: update TODO list after dev implementation"
-            git push origin HEAD:dev
-          fi
-
-      - name: Delete temporary branch
-        if: always()
-        run: |
-          git push origin --delete tmp/todo-readme-update || true
