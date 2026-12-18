@@ -1,178 +1,91 @@
-name: Update README TODO list
+name: Verify README TODO list
 
 on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  update-todo:
+  verify:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout dev
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           ref: dev
           fetch-depth: 0
 
-      - name: Update TODO section
+      - name: Verify
         run: |
           python3 - <<'PY'
           import re
           import subprocess
 
-          def run(cmd):
-              return subprocess.check_output(cmd, text=True)
-
-          run(['git', 'fetch', 'origin',
-               'main:refs/remotes/origin/main',
-               'dev:refs/remotes/origin/dev'])
-
-          changed = [p for p in run([
-              'git', 'diff', '--name-only',
-              'origin/main...origin/dev', '--', '*.py'
-          ]).splitlines() if p]
-
-          expected_changed = {
-              'luffy/deepscaler/utils.py',
-              'luffy/verl/verl/protocol.py',
-          }
-          if set(changed) != expected_changed:
-              raise SystemExit(f'Unexpected changed Python files: {changed!r}')
-
-          readme_path = 'README.md'
-          with open(readme_path, encoding='utf-8') as f:
-              readme = f.read()
+          subprocess.run(['git', 'fetch', 'origin', 'main:refs/remotes/origin/main'], check=True)
+          main_readme = subprocess.check_output(
+              ['git', 'show', 'origin/main:README.md'], text=True
+          )
+          dev_readme = open('README.md', encoding='utf-8').read()
 
           title = '### 📝 Complete TODO List'
-          title_pos = readme.index(title)
-          body_start = title_pos + len(title)
-          next_heading = re.search(r'\n## ', readme[body_start:])
-          if next_heading is None:
-              raise SystemExit('Could not find the end of the TODO section')
-          section_end = body_start + next_heading.start()
-          body = readme[body_start:section_end]
+          assert dev_readme.count(title) == 1
 
-          entry_re = re.compile(
-              r'^- \[ \] \*\*(.+?):(\d+)\*\* - (.*)$', re.M
-          )
-          old_entries = []
-          for match in entry_re.finditer(body):
-              old_entries.append({
-                  'path': match.group(1),
-                  'line': int(match.group(2)),
-                  'text': match.group(3),
-              })
+          def split_section(readme):
+              start = readme.index(title) + len(title)
+              match = re.search(r'\n## ', readme[start:])
+              assert match is not None
+              end = start + match.start()
+              return readme[:start], readme[start:end], readme[end:]
 
-          unparsed = [
-              line for line in body.splitlines()
-              if line.startswith('- [ ]') and not entry_re.match(line)
-          ]
-          if unparsed:
-              raise SystemExit(f'Unparsed TODO entries: {unparsed!r}')
+          main_prefix, main_body, main_suffix = split_section(main_readme)
+          dev_prefix, dev_body, dev_suffix = split_section(dev_readme)
+          assert main_prefix == dev_prefix
+          assert main_suffix == dev_suffix
 
-          def parse_source(path):
-              entries = []
-              with open(path, encoding='utf-8') as f:
-                  for lineno, line in enumerate(f, start=1):
-                      match = re.match(
-                          r'^[ \t]*#[ \t]*TODO\b[ \t]*:?[ \t]*(.*?)[ \t]*$',
-                          line,
-                      )
-                      if match:
-                          entries.append({
-                              'path': path,
-                              'line': lineno,
-                              'text': match.group(1),
-                          })
-              return entries
+          entry_re = re.compile(r'^- \[ \] \*\*(.+?):(\d+)\*\* - (.*)$', re.M)
 
-          changed_set = set(changed)
-          old_by_text = {}
-          for entry in old_entries:
-              old_by_text.setdefault((entry['path'], entry['text']), []).append(entry)
+          def parse(body):
+              return [
+                  (m.group(1), int(m.group(2)), m.group(3))
+                  for m in entry_re.finditer(body)
+              ]
 
-          new_entries = [e for e in old_entries if e['path'] not in changed_set]
-          removed = []
-          added = []
+          old_entries = parse(main_body)
+          new_entries = parse(dev_body)
+          assert len(old_entries) == 226, len(old_entries)
+          assert len(new_entries) == 215, len(new_entries)
+          assert new_entries == sorted(new_entries, key=lambda e: (e[0], e[1]))
 
-          for path in changed:
-              source_entries = parse_source(path)
-              used_old_ids = set()
-              for source in source_entries:
-                  candidates = [
-                      old for old in old_by_text.get((path, source['text']), [])
-                      if id(old) not in used_old_ids
-                  ]
-                  if candidates:
-                      old = candidates[0]
-                      used_old_ids.add(id(old))
-                      new_entries.append({
-                          'path': path,
-                          'line': source['line'],
-                          'text': old['text'],
-                      })
-                  else:
-                      new_entries.append(source)
-                      added.append(source)
+          changed = {'luffy/deepscaler/utils.py', 'luffy/verl/verl/protocol.py'}
+          old_unchanged = [e for e in old_entries if e[0] not in changed]
+          new_unchanged = [e for e in new_entries if e[0] not in changed]
+          assert old_unchanged == new_unchanged
 
-              for old in old_entries:
-                  if old['path'] == path and id(old) not in used_old_ids:
-                      removed.append(old)
+          expected = {
+              ('luffy/deepscaler/utils.py', 45): 'Add logging for API calls and errors',
+              ('luffy/deepscaler/utils.py', 46): 'Support batch processing for multiple prompts',
+              ('luffy/deepscaler/utils.py', 47): 'Add timeout configuration for API calls',
+              ('luffy/deepscaler/utils.py', 107): 'Implement Vertex AI initialization and authentication',
+              ('luffy/deepscaler/utils.py', 108): 'Configure safety settings for content generation',
+              ('luffy/deepscaler/utils.py', 109): 'Set up GenerativeModel with proper system instructions',
+              ('luffy/deepscaler/utils.py', 110): 'Implement retry logic with exponential backoff',
+              ('luffy/deepscaler/utils.py', 111): 'Add comprehensive error handling for API access issues',
+              ('luffy/deepscaler/utils.py', 112): 'Handle rate limiting and quota management',
+              ('luffy/deepscaler/utils.py', 113): 'Implement response validation and text extraction',
+              ('luffy/deepscaler/utils.py', 114): 'Add support for different generation configurations',
+              ('luffy/verl/verl/protocol.py', 114): 'Optimize memory usage during tensor reshaping',
+              ('luffy/verl/verl/protocol.py', 115): 'Add support for different tensor types and shapes',
+              ('luffy/verl/verl/protocol.py', 136): 'Optimize tensor view operations for performance',
+              ('luffy/verl/verl/protocol.py', 137): 'Add error handling for invalid batch dimensions',
+              ('luffy/verl/verl/protocol.py', 169): '(zhangchi.usc1992) add consistency check',
+              ('luffy/verl/verl/protocol.py', 265): 'we can actually lift this restriction if needed',
+              ('luffy/verl/verl/protocol.py', 351): '(zhangchi.usc1992) whether to copy',
+          }
+          actual = {(path, line): text for path, line, text in new_entries if path in changed}
+          assert actual == expected, (actual, expected)
 
-          old_unchanged = [
-              (e['path'], e['line'], e['text'])
-              for e in old_entries if e['path'] not in changed_set
-          ]
-          new_unchanged = [
-              (e['path'], e['line'], e['text'])
-              for e in new_entries if e['path'] not in changed_set
-          ]
-          if old_unchanged != new_unchanged:
-              raise SystemExit('Unchanged-file entries were modified')
-
-          new_entries.sort(key=lambda e: (e['path'], e['line']))
-
-          if len(old_entries) != 226:
-              raise SystemExit(f'Unexpected baseline TODO count: {len(old_entries)}')
-          if len(new_entries) != 215:
-              raise SystemExit(f'Unexpected updated TODO count: {len(new_entries)}')
-          if len(removed) != 11:
-              raise SystemExit(f'Unexpected removed TODO count: {len(removed)}')
-          if added:
-              raise SystemExit(f'Unexpected new TODO entries: {added!r}')
-
-          lines = [
-              f"- [ ] **{e['path']}:{e['line']}** - {e['text']}"
-              for e in new_entries
-          ]
-          new_body = '\n\n' + '\n'.join(lines) + '\n'
-          new_readme = readme[:body_start] + new_body + readme[section_end:]
-
-          with open(readme_path, 'w', encoding='utf-8', newline='') as f:
-              f.write(new_readme)
-
-          print(f'Old TODO entries: {len(old_entries)}')
-          print(f'New TODO entries: {len(new_entries)}')
-          print(f'Removed TODO entries: {len(removed)}')
-          for entry in removed:
-              print(f"  REMOVE {entry['path']}:{entry['line']} - {entry['text']}")
-          print(f'Added TODO entries: {len(added)}')
-          print('Updated entries in changed files:')
-          for entry in new_entries:
-              if entry['path'] in changed_set:
-                  print(f"  KEEP {entry['path']}:{entry['line']} - {entry['text']}")
+          print('VERIFIED: title unchanged, prefix/suffix unchanged')
+          print(f'VERIFIED: {len(old_entries)} -> {len(new_entries)} entries')
+          print('VERIFIED: all unchanged-file entries preserved in order')
+          print('VERIFIED: path/line ordering and all 18 changed-file entries')
           PY
-
-      - name: Commit and push README
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add README.md
-          if git diff --cached --quiet; then
-            echo "README already up to date"
-          else
-            git commit -m "docs: update TODO list after dev implementation"
-            git push origin HEAD:dev
-          fi
